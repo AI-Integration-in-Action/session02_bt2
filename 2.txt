@@ -1,0 +1,51 @@
+1. Cơ chế Tokenization và đặc thù xử lý Tiếng Việt
+Khái niệm Tokenization: Là quá trình phân tách một đoạn văn bản thô (thth) thành các đơn vị nhỏ hơn gọi là tokens (có thể là từ, từ con/subword, hoặc ký tự) để mô hình AI có thể hiểu và xử lý dưới dạng chuỗi con số (vector embedding).
+
+Vì sao Tiếng Việt tốn nhiều token hơn Tiếng Anh:
+
+Hầu hết các tokenizer của mô hình ngôn ngữ lớn (như BPE trên Llama, Qwen) được huấn luyện chủ yếu dựa trên tập dữ liệu tiếng Anh và các ngôn ngữ dùng bảng chữ cái Latin không dấu.
+
+Tiếng Việt có các dấu thanh (á, à, ả, ã, ạ) và các ký tự đặc biệt (đ, ê, ô, ơ, ư). Khi tokenize, các mô hình thường không có sẵn token cho cả từ Tiếng Việt hoàn chỉnh mà phải tách nhỏ từ đó thành nhiều subword hoặc ký tự byte rời rạc.
+
+Ngoài ra, Tiếng Việt là ngôn ngữ phân tách từ bằng khoảng trắng nhưng từ ghép lại gồm nhiều tiếng (ví dụ: "học sinh", "trí tuệ nhân tạo"). Tokenizer phổ biến coi khoảng trắng là ranh giới từ nên thường tách thành nhiều token riêng lẻ thay vì gom thành 1 khái niệm.
+
+2. Phân tích hiện tượng và nguyên nhân khi gửi request đến Ollama
+Hiện tượng sẽ xảy ra:
+
+Xảy ra lỗi trượt/mất thông tin (Context Truncation): Đoạn input (Prompt + 12,000 tokens tài liệu) vượt quá giới hạn 8,192 tokens của Ollama.
+
+Chất lượng tóm tắt bị suy giảm nghiêm trọng: Mô hình sẽ tự động cắt bỏ (truncate) phần đầu hoặc phần cuối của tài liệu để vừa với 8,192 tokens, dẫn đến bản tóm tắt bị thiếu ý, không chính xác hoặc mất ngữ cảnh quan trọng.
+
+Nguyên nhân (dựa trên khái niệm Context Window):
+
+Context Window (Cửa sổ ngữ cảnh): Là số lượng token tối đa mà một mô hình LLM có thể nhận và xử lý đồng thời trong một lượt tương tác (bao gồm cả Prompt đầu vào + Output đầu ra).
+
+Do kích thước tài liệu (~12,000 tokens) vượt quá giới hạn Context Window mặc định của Qwen2.5-Coder:7B trên Ollama (8,192 tokens), cơ chế xử lý không thể đưa toàn bộ văn bản vào bộ nhớ chú ý (Attention Mechanism) trong một lần gửi.
+
+3. Các giải pháp kỹ thuật khắc phục
+Giải pháp 1: Áp dụng kỹ thuật Chunking & MapReduce (Xử lý theo đoạn)
+Cách thực hiện:
+
+Step 1 (Split/Chunking): Chia tài liệu 12,000 tokens thành các đoạn nhỏ hơn (ví dụ: 3-4 đoạn, mỗi đoạn khoảng 2,000 - 3,000 tokens) để đảm bảo nằm gọn trong Context Window.
+
+Step 2 (Map): Gửi từng đoạn kèm prompt tóm tắt đến Ollama để lấy bản tóm tắt cho từng phần riêng biệt.
+
+Step 3 (Reduce): Gom tất cả các bản tóm tắt con lại và gửi một request cuối cùng đến Ollama với prompt: "Hãy tổng hợp các bản tóm tắt sau thành một bài tóm tắt hoàn chỉnh".
+
+Ưu điểm: Không sợ tràn Context Window, giữ được đầy đủ thông tin của toàn bộ tài liệu.
+
+Giải pháp 2: Cấu hình tăng Context Window trong Modelfile của Ollama
+Cách thực hiện:
+
+Tạo một file Modelfile mới từ mô hình qwen2.5-coder:7b và cấu hình tham số num_ctx lên khoảng 16,384 (16k) hoặc 32,768 (32k):
+
+Dockerfile
+FROM qwen2.5-coder:7b
+PARAMETER num_ctx 16384
+Tạo mô hình mới trong Ollama bằng lệnh: ollama create qwen2.5-coder-16k -f Modelfile
+
+Cấu hình ứng dụng Chatbot gọi tới model qwen2.5-coder-16k vừa tạo.
+
+Ưu điểm: Đơn giản, giữ nguyên luồng xử lý gửi 1 request duy nhất mà không cần viết code chia nhỏ tài liệu.
+
+Lưu ý: Tăng num_ctx sẽ đòi hỏi máy chạy Ollama tốn nhiều dung lượng RAM/VRAM hơn.
